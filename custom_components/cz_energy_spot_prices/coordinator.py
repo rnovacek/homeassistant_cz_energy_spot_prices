@@ -30,7 +30,7 @@ from .cheapest_blocks import (
     has_complete_price_coverage,
     resolve_search_window,
 )
-from .cnb_rate import CnbRate
+from .cnb_rate import CnbRate, afternoon_recheck_times
 from .const import (
     Commodity,
     Currency,
@@ -1056,6 +1056,28 @@ class FxCoordinator(DataUpdateCoordinator[dict[str, Decimal] | None]):
                 second=0,
             )
         )
+        self._afternoon_schedule: Callable[[], None] | None = (
+            self._schedule_afternoon_refresh(now())
+        )
+
+    def _schedule_afternoon_refresh(self, after: datetime) -> Callable[[], None]:
+        after_prague = after.astimezone(PRAGUE_TZ)
+        day = after_prague.date()
+        while True:
+            for recheck_time in afternoon_recheck_times(day):
+                point_in_time = datetime.combine(day, recheck_time, PRAGUE_TZ)
+                if point_in_time > after_prague:
+                    return event.async_track_point_in_utc_time(
+                        self.hass,
+                        self._on_afternoon_schedule,
+                        point_in_time.astimezone(timezone.utc),
+                    )
+            day += timedelta(days=1)
+
+    @callback
+    def _on_afternoon_schedule(self, fired_at: datetime) -> None:
+        self._afternoon_schedule = self._schedule_afternoon_refresh(fired_at)
+        self.on_schedule(fired_at)
 
     @staticmethod
     def _serialize(data: dict[str, Decimal]) -> dict[str, str]:
@@ -1100,6 +1122,9 @@ class FxCoordinator(DataUpdateCoordinator[dict[str, Decimal] | None]):
             _LOGGER.debug("Unscheduling FX coordinator")
             self._update_schedule()
             self._update_schedule = None
+        if self._afternoon_schedule:
+            self._afternoon_schedule()
+            self._afternoon_schedule = None
 
     @callback
     def on_schedule(self, _dt: datetime):
