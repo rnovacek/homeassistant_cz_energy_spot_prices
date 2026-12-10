@@ -1,6 +1,6 @@
 """Tests for CNB exchange-rate coordination and persistence."""
 
-from datetime import timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 
@@ -14,9 +14,67 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.cz_energy_spot_prices.cnb_rate import CnbRateError
-from custom_components.cz_energy_spot_prices.coordinator import FxCoordinator
+from custom_components.cz_energy_spot_prices.coordinator import PRAGUE_TZ, FxCoordinator
 
 from . import BASE_DT, get_entry, init_integration
+
+
+@pytest.mark.parametrize(
+    "day", [date(2026, 3, 30), date(2026, 10, 26)], ids=["summer", "winter"]
+)
+async def test_refreshes_after_prague_publication(
+    hass: HomeAssistant, mock_cnb: AsyncMock, day: date
+) -> None:
+    """Check in Prague time even if Home Assistant uses another time zone."""
+    await hass.config.async_set_time_zone("UTC")
+    old_rate = Decimal("24.390")
+    new_rate = Decimal("24.485")
+    mock_cnb.return_value = {
+        "rates": [
+            {
+                "currencyCode": "EUR",
+                "validFor": (day - timedelta(days=3)).isoformat(),
+                "rate": old_rate,
+            }
+        ]
+    }
+    first_check = datetime.combine(day, time(14, 45), PRAGUE_TZ)
+
+    with freeze_time(datetime.combine(day, time(0, 1), UTC)) as freezer:
+        coordinator = FxCoordinator(hass)
+        try:
+            await coordinator.async_refresh()
+            assert coordinator.data == {"CZK": Decimal(1), "EUR": old_rate}
+
+            freezer.move_to(first_check - timedelta(seconds=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+            assert mock_cnb.await_count == 1
+
+            freezer.move_to(first_check)
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+            assert mock_cnb.await_count == 2
+            assert coordinator.data == {"CZK": Decimal(1), "EUR": old_rate}
+
+            mock_cnb.return_value = {
+                "rates": [
+                    {"currencyCode": "EUR", "validFor": day.isoformat(), "rate": new_rate}
+                ]
+            }
+            freezer.move_to(first_check + timedelta(hours=1))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+            assert mock_cnb.await_count == 3
+            assert coordinator.data == {"CZK": Decimal(1), "EUR": new_rate}
+
+            freezer.move_to(first_check + timedelta(hours=2))
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+            assert mock_cnb.await_count == 3
+        finally:
+            await coordinator.async_stop()
+            await coordinator.async_shutdown()
 
 
 async def test_retry_refreshes_rates_and_preserves_midnight_schedule(

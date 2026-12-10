@@ -1,6 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import json
 from typing import Any, TypedDict, cast
@@ -9,6 +9,14 @@ from zoneinfo import ZoneInfo
 import aiohttp
 
 from homeassistant.util.dt import utcnow
+
+
+_AFTERNOON_RECHECK_TIMES = (time(14, 45), time(15, 45), time(16, 45))
+
+
+def afternoon_recheck_times(day: date) -> tuple[time, ...]:
+    """Return Prague-time recheck slots for a possible publication day."""
+    return _AFTERNOON_RECHECK_TIMES if day.weekday() < 5 else ()
 
 
 class InvalidDateError(Exception):
@@ -54,7 +62,8 @@ class CnbRate:
     def __init__(self, session: aiohttp.ClientSession | None = None) -> None:
         self._timezone: ZoneInfo = ZoneInfo("Europe/Prague")
         self._rates: dict[str, Decimal] = {}
-        self._last_checked_date: date | None = None
+        self._valid_for: date | None = None
+        self._last_checked_at: datetime | None = None
         self._session = session
 
     @asynccontextmanager
@@ -87,7 +96,8 @@ class CnbRate:
                 text = cast(Rates, await response.json(loads=_decimal_loads))
         return text
 
-    async def get_day_rates(self, day: date) -> dict[str, Decimal]:
+    async def get_day_rates(self, day: date) -> tuple[date, dict[str, Decimal]]:
+        """Return the publication date and rates for the requested day."""
         rates: dict[str, Decimal] = {
             "CZK": Decimal(1),
         }
@@ -105,19 +115,39 @@ class CnbRate:
         if not cnb_rates:
             raise CnbRateError("Could not download CNB rates for last 7 days")
 
-        for rate in cnb_rates["rates"]:
+        daily_rates = cnb_rates["rates"]
+        if not daily_rates:
+            raise CnbRateError("No rates in CNB daily response")
+
+        try:
+            valid_for = date.fromisoformat(daily_rates[0]["validFor"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise CnbRateError("Missing or invalid validity date in CNB rates") from exc
+
+        for rate in daily_rates:
             rates[rate["currencyCode"]] = Decimal(rate["rate"])
 
-        return rates
+        return valid_for, rates
 
-    async def get_current_rates(self):
-        now = utcnow()
-        day = now.astimezone(self._timezone).date()
+    async def get_current_rates(self) -> dict[str, Decimal]:
+        now = utcnow().astimezone(self._timezone)
+        day = now.date()
+        checked_at = self._last_checked_at
 
-        # Update if needed
-        if self._last_checked_date is None or day != self._last_checked_date:
-            self._rates = await self.get_day_rates(day)
-            self._last_checked_date = day
+        if (
+            checked_at is None
+            or checked_at.date() != day
+            or self._valid_for is None
+            or (
+                self._valid_for < day
+                and any(
+                    checked_at.time() < recheck_time <= now.time()
+                    for recheck_time in afternoon_recheck_times(day)
+                )
+            )
+        ):
+            self._valid_for, self._rates = await self.get_day_rates(day)
+            self._last_checked_at = now
 
         return self._rates
 
