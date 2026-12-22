@@ -24,11 +24,13 @@ jobs:
         run: uv sync --refresh --dev
 
       - name: Use latest compatible Home Assistant test stack
+        # Remove the cap once the test plugin stops patching habluetooth.util.recover_adapter.
         run: >-
           uv pip install --upgrade
           --prerelease disallow
           homeassistant
           pytest-homeassistant-custom-component
+          "habluetooth<10"
 
       - name: List dependencies
         run: uv pip tree -d 1
