@@ -125,6 +125,8 @@ You can install the integration using HACS (preferred) or manually.
 4. (Optional) Use **Configure** to set templates for buy/sell prices. To create a price block search, open the integration page and choose **Add price block search** (see [Price block searches](#price-block-searches)).
 5. (Optional) Repeat the steps to add another instance for a different commodity or interval (see [Multiple instances](#multiple-instances)).
 
+Conversions from EUR use the [Czech National Bank's daily exchange rates](https://www.cnb.cz/en/financial-markets/foreign-exchange-market/central-bank-exchange-rate-fixing/central-bank-exchange-rate-fixing/). On weekdays, the integration checks for new rates at 14:45 Prague time, with up to two further afternoon checks if the new rates are not yet available. It uses the last published rates between checks, including on weekends and public holidays.
+
 ## Sensors
 
 The integration provides several sensors to monitor electricity/gas prices and related data. Below is a list of available sensors and their attributes.
